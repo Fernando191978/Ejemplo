@@ -1,0 +1,15 @@
+# Build artifacts
+**/bin/
+**/obj/
+
+# IDE
+.vs/
+*.user
+*.suo
+
+# VS Code (opcional)
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
