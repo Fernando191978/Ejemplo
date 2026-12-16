@@ -1,21 +1,15 @@
-using Ejemplo.DAL.interfaces;
-using Ejemplo.Domain.Exceptions;
-using Microsoft.AspNetCore.Mvc;
-using Ejemplo.Domain.Auth;
-using Ejemplo.Domain.FileSystem;
-using Ejemplo.API.DTOs.Auth;
-using System.Text.RegularExpressions;
-using Ejemplo.API.Utils;
-//Ver si usar este Authorization "Técnicamente se puede evitar [Authorize]
-//  verificando User.Identity.IsAuthenticated manualmente,
-//  y se puede evitar ClaimTypes.NameIdentifier usando el string literal 'sub'
-//  o parseando el JWT. Pero esas alternativas duplican código,
-//  son más propensas a errores y rompen las convenciones de ASP.NET Core.
-//  [Authorize] y ClaimTypes son el estándar porque son declarativos, seguros y legibles. Por eso los uso."
-using Microsoft.AspNetCore.Authorization;
+using System.Net;
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using Ejemplo.API.Controllers.Auth.UserDtos;
-
+using Ejemplo.API.DTOs.Auth;
+using Ejemplo.API.Utils;
+using Ejemplo.DAL.interfaces;
+using Ejemplo.Domain.Auth;
+using Ejemplo.Domain.Exceptions;
+using Ejemplo.Domain.FileSystem;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Ejemplo.API.Controllers.Auth;
 
@@ -24,101 +18,69 @@ namespace Ejemplo.API.Controllers.Auth;
 public class UserControllers : ControllerBase
 {
     private readonly IUnitOfWork datebase;
-
-    private  IWebHostEnvironment env;
-
+    private readonly IWebHostEnvironment env;
     private readonly IConfiguration config;
-
-    private JwtTokenGenerator Generator;
-
+    private readonly JwtTokenGenerator generator;
     private readonly EmailSender email;
-    
 
     public UserControllers(
         IUnitOfWork datebase,
         IWebHostEnvironment env,
         IConfiguration config,
-        JwtTokenGenerator Generator,
-        EmailSender email
-        
-    )
+        JwtTokenGenerator generator,
+        EmailSender email)
     {
         this.datebase = datebase;
         this.env = env;
         this.config = config;
-        this.Generator = Generator;
+        this.generator = generator;
         this.email = email;
-        
     }
-    // POST /api/user  →  Crear usuario (1)
+
+    // POST /api/user/create
     [HttpPost("create")]
-    public async Task<IActionResult> Create([FromForm]CreateUserRequest request)
+    public async Task<IActionResult> Create([FromForm] CreateUserRequest request)
     {
         await validateUser(request);
 
         Image? image = await triggerImage(request);
+        User user = createUser(request, image);
 
-        //Agregacion Validacion usando regex para:
-        // 8 caracteres, 1 mayuscula, 1 minuscula, 1 numero.
-        
-
-        User userName = createUser(request, image);
-        await saveToDatabase(userName);
+        await datebase.UserRepository.Create(user);
+        await datebase.SaveChangesAsync();
 
         CreateUserResponse response = new CreateUserResponse
         {
-           
-            Username = userName.UserName,
-            avatarUrl = userName.GetAvatarUrl(),
+            Username = user.UserName,
+            avatarUrl = user.GetAvatarUrl()
         };
 
         return Ok(new ResponseDTO<CreateUserResponse>
         {
             Success = true,
             Message = "Usuario creado exitosamente.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = response
         });
-
     }
 
-    private async Task saveToDatabase(User userName)
-    {
-        await datebase.UserRepository.Create(userName);
-
-        await this.datebase.SaveChangesAsync();
-    }
-
-    private static User createUser(CreateUserRequest request, Image? image)
-    {
-        User userName = new User
-        {
-            Name = request.Name,
-            LastName = request.LastName,
-            Email = request.Email,
-            UserName = request.Username,
-            Image = image
-        };
-
-        userName.SetPassword(request.Password);
-        return userName;
-    }
-
-    //Acyualizar mi avatar (2)
+    // PUT /api/user/me/update-avatar
     [HttpPut("me/update-avatar")]
     [Authorize]
-    public async Task<IActionResult> UpdateAvatar([FromForm] UpdateAvatarRequest request)
+    public async Task<IActionResult> UpdateAvatar(
+        [FromForm] UpdateAvatarRequest request)
     {
         if (request.file == null)
             throw new ValidationException("El archivo de imagen es obligatorio.");
 
         User user = await getAuthenticatedUser();
-
         Image? oldImage = user.Image;
-        user.Image = await triggerImage(new CreateUserRequest { file = request.file });
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+        user.Image = await triggerImage(
+            new CreateUserRequest { file = request.file });
+
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         await deleteOldImageIfExists(oldImage);
 
@@ -126,105 +88,22 @@ public class UserControllers : ControllerBase
         {
             Success = true,
             Message = "Avatar actualizado.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = null
         });
     }
-    private async Task<User> getAuthenticatedUser()
-    {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
-
-        return user;
-    }
-
-    private async Task deleteOldImageIfExists(Image? oldImage)
-    {
-        if (oldImage == null) return;
-
-        await this.datebase.ImageRepository.Delete(oldImage);
-        await this.datebase.SaveChangesAsync();
-
-        FileStorageService storage = new FileStorageService(env);
-        await storage.DeleteFileAsync(oldImage.StoragePath);
-    }
-
-    private async Task<Image?> triggerImage(CreateUserRequest request)
-    {
-         
-        if (request.file is null) return null;
-        
-        await using var stream = request.file.OpenReadStream();
-        using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms);
-        byte[]?fileData = ms.ToArray();
-        string? fileName = request.file.FileName;
-        
-        FileStorageService fileStorageService = new FileStorageService(env);
-        return await fileStorageService.SaveImageAsync(fileData, fileName);
-        
-    }
-
-    private async Task validateUser(CreateUserRequest request)
-    {
-        if (string.IsNullOrEmpty(request.Name))
-        {    
-            throw new ValidationException("El nombre no puede estar vacío.");
-        }
-        if (string.IsNullOrEmpty(request.LastName))
-        {   
-             throw new ValidationException("El apellido no puede estar vacío.");
-        }
-        if (string.IsNullOrEmpty(request.Email))
-        {
-                throw new ValidationException("El email no puede estar vacío.");
-        }
-        if (string.IsNullOrEmpty(request.Username))
-        {
-            throw new ValidationException("El nombre de usuario no puede estar vacío.");
-        }
-        if (string.IsNullOrEmpty(request.Password))
-        {
-            throw new ValidationException("La contraseña no puede estar vacía.");
-        }
-        ValidatePassword(request.Password);
-
-        User? existeduser = await this.datebase.UserRepository.GetByUserNameAsync(request.Username);
-
-        if (existeduser != null)
-        {
-            throw new ValidationException("El nombre de usuario ya está en uso." + request.Username);
-        }
-    }    
-    //Agregacion Validacion usando regex para:
-    // 8 caracteres, 1 mayuscula, 1 minuscula, 1 numero.XZ
-        
-    
-    private static void ValidatePassword(string password)
-        
-    {
-        var regex = new Regex(@"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$");
-        if (!regex.IsMatch(password))
-            throw new ValidationException(
-                "La contraseña debe tener mínimo 8 caracteres, 1 mayúscula, 1 minúscula y 1 número.");
-    }
-     // POST /api/user/login  (4)
-
+    // POST /api/user/login
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
-
     {
         User user = await validateCredentials(request);
 
-        string token = Generator.GenerateToken(user.Id);
+        string token = generator.GenerateToken(user.Id);
         string refreshToken = user.GenerateRefreshToken();
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         LoginResponse response = new LoginResponse
         {
@@ -239,120 +118,88 @@ public class UserControllers : ControllerBase
         {
             Success = true,
             Message = "Login exitoso.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = response
         });
-
     }
 
-    private async Task<User> validateCredentials(LoginRequest request)
-    {
-        if (String.IsNullOrEmpty(request.Username))
-        {
-            throw new InvalidCredentialsException("El nombre de usuario es un dato obligatorio.");
-        }
-        if (String.IsNullOrEmpty(request.Password))
-        {
-            throw new InvalidCredentialsException("La contraseña es un dato obligatorio.");
-        }
-        ValidatePassword(request.Password);
-
-        User? user = await this.datebase.UserRepository.GetByUserNameAsync(request.Username);
-
-        if (user == null)
-        {
-            throw new InvalidCredentialsException("Nombre de usuario o contraseña incorrectos.");
-        }
-
-        if (!user.IsPassword(request.Password))
-        {
-            throw new InvalidCredentialsException("Nombre de usuario o contraseña incorrectos.");
-        }
-
-        return user;
-    }
-    // POST /api/user/refresh-token (5)
-
+    // POST /api/user/refresh-token
     [HttpPost("refresh-token")]
-    public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequest request)
+    public async Task<IActionResult> RefreshToken(
+        [FromBody] RefreshTokenRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.RefreshToken))
-        {
             throw new InvalidCredentialsException("Refresh token requerido.");
-        }
 
-        User? user = await this.datebase.UserRepository
+        User? user = await datebase.UserRepository
             .GetByRefreshTokenAsync(request.RefreshToken);
 
         if (user == null || !user.HasValidRefreshToken())
-        {
-            throw new InvalidCredentialsException("Refresh token inválido o expirado.");
-        }
+            throw new InvalidCredentialsException(
+                "Refresh token inválido o expirado.");
 
-        string newAccess = Generator.GenerateToken(user.Id);
-        string newRefresh = user.GenerateRefreshToken();
+        string newAccessToken = generator.GenerateToken(user.Id);
+        string newRefreshToken = user.GenerateRefreshToken();
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         return Ok(new ResponseDTO<RefreshTokenResponse>
         {
             Success = true,
             Message = "Token renovado.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = new RefreshTokenResponse
             {
-                Token = newAccess,
-                RefreshToken = newRefresh
+                Token = newAccessToken,
+                RefreshToken = newRefreshToken
             }
         });
     }
-    // POST /api/user/logout  (6)
+
+    // POST /api/user/logout
     [HttpPost("logout")]
     [Authorize]
     public async Task<IActionResult> Logout()
     {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        User user = await getAuthenticatedUser();
 
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
+        user.ClearRefreshToken();
 
-        if (user != null)
-        {
-            user.ClearRefreshToken();
-
-            await this.datebase.UserRepository.Update(user);
-            await this.datebase.SaveChangesAsync();
-        }
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         return Ok(new ResponseDTO<object>
         {
             Success = true,
             Message = "Sesión cerrada.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = null
         });
     }
-    
-    // POST /api/user/forgot-password (7)
 
+    // POST /api/user/forgot-password
     [HttpPost("forgot-password")]
-    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request)
+    public async Task<IActionResult> ForgotPassword(
+        [FromBody] ForgotPasswordRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Email))
             throw new ValidationException("El email es obligatorio.");
 
-        User? user = await this.datebase.UserRepository.GetByEmailAsync(request.Email);
+        User? user = await datebase.UserRepository
+            .GetByEmailAsync(request.Email.Trim());
 
         if (user != null)
         {
             string token = user.GenerateResetPasswordToken();
 
-            await this.datebase.UserRepository.Update(user);
-            await this.datebase.SaveChangesAsync();
+            await datebase.UserRepository.Update(user);
+            await datebase.SaveChangesAsync();
 
-            string link = $"{config["FrontendUrl"]}/reset-password?token={token}";
+            string link =
+                $"{config["FrontendUrl"]}/reset-password?token={token}";
 
-            await this.email.SendAsync(
+            await email.SendAsync(
                 user.Email,
                 "Recuperar contraseña",
                 $"Hacé clic en el siguiente enlace para restablecer tu contraseña: {link}");
@@ -362,53 +209,48 @@ public class UserControllers : ControllerBase
         {
             Success = true,
             Message = "Si el email existe, recibirás instrucciones.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = null
         });
     }
 
-    
-// PUT /api/user/change-password  (8)
-
+    // PUT /api/user/change-password
     [HttpPut("change-password")]
     [Authorize]
-    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+    public async Task<IActionResult> ChangePassword(
+        [FromBody] ChangePasswordRequest request)
     {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
-
-        if (user == null)
-            throw new ValidationException("Usuario no encontrado.");
+        User user = await getAuthenticatedUser();
 
         if (!user.IsPassword(request.CurrentPassword))
             throw new ValidationException("La contraseña actual es incorrecta.");
 
         ValidatePassword(request.NewPassword);
-
         user.SetPassword(request.NewPassword);
+        user.ClearRefreshToken();
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         return Ok(new ResponseDTO<object>
         {
             Success = true,
             Message = "Contraseña actualizada.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = null
         });
     }
-    
-// POST /api/user/reset-password  (9)
 
+    // POST /api/user/reset-password
     [HttpPost("reset-password")]
-    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
+    public async Task<IActionResult> ResetPassword(
+        [FromBody] ResetPasswordRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Token))
             throw new ValidationException("El token es obligatorio.");
 
-        User? user = await this.datebase.UserRepository.GetByResetTokenAsync(request.Token);
+        User? user = await datebase.UserRepository
+            .GetByResetTokenAsync(request.Token);
 
         if (user == null || !user.HasValidResetToken())
             throw new ValidationException("Token inválido o expirado.");
@@ -417,102 +259,358 @@ public class UserControllers : ControllerBase
 
         user.SetPassword(request.NewPassword);
         user.ClearResetPasswordToken();
+        user.ClearRefreshToken();
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         return Ok(new ResponseDTO<object>
         {
             Success = true,
             Message = "Contraseña restablecida.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = null
         });
     }
-    
-// GET /api/user/check-username/{username} (10)
 
+    // GET /api/user/check-username/{username}
     [HttpGet("check-username/{username}")]
     public async Task<IActionResult> CheckUsername(string username)
     {
         if (string.IsNullOrWhiteSpace(username))
             throw new ValidationException("El nombre de usuario es obligatorio.");
 
-        User? existing = await this.datebase.UserRepository.GetByUserNameAsync(username);
+        User? existingUser = await datebase.UserRepository
+            .GetByUserNameAsync(username.Trim());
 
         return Ok(new ResponseDTO<CheckUsernameResponse>
         {
             Success = true,
             Message = "OK",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = new CheckUsernameResponse
             {
-                Available = existing == null
+                Available = existingUser == null
             }
         });
     }
 
-   
-    // GET /api/user/get-me (11)
-
+    // GET /api/user/get-me
     [HttpGet("get-me")]
     [Authorize]
     public async Task<IActionResult> GetMe()
     {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
+        User user = await getAuthenticatedUser();
 
         return Ok(new ResponseDTO<UserResponse>
         {
             Success = true,
             Message = "OK",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = mapToResponse(user)
         });
     }
 
-
-    // ============================================================
-// PUT /api/user/update-me  (12)
-// ============================================================
+    // PUT /api/user/update-me
     [HttpPut("update-me")]
     [Authorize]
-    public async Task<IActionResult> UpdateMe([FromBody] UpdateUserRequest request)
+    public async Task<IActionResult> UpdateMe(
+        [FromBody] UpdateUserRequest request)
     {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        User user = await getAuthenticatedUser();
 
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
-
-        // Si quiere cambiar el username, verificar que no exista otro con ese nombre
-        if (!string.IsNullOrWhiteSpace(request.Username) && request.Username != user.UserName)
+        if (!string.IsNullOrWhiteSpace(request.Username))
         {
-            User? existing = await this.datebase.UserRepository.GetByUserNameAsync(request.Username);
-            if (existing != null)
-                throw new BusinessConflictException("El nombre de usuario ya está en uso.");
-            user.UserName = request.Username;
+            string username = request.Username.Trim();
+
+            if (username != user.UserName)
+            {
+                User? existingUser = await datebase.UserRepository
+                    .GetByUserNameAsync(username);
+
+                if (existingUser != null)
+                    throw new BusinessConflictException(
+                        "El nombre de usuario ya está en uso.");
+
+                user.UserName = username;
+            }
         }
 
-        // Si quiere cambiar el email
         if (!string.IsNullOrWhiteSpace(request.Email))
-            user.Email = request.Email;
+        {
+            string newEmail = request.Email.Trim().ToLowerInvariant();
 
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
+            if (newEmail != user.Email.ToLowerInvariant())
+            {
+                User? existingEmail = await datebase.UserRepository
+                    .GetByEmailAsync(newEmail);
+
+                if (existingEmail != null)
+                    throw new BusinessConflictException(
+                        "El email ya está en uso.");
+
+                user.Email = newEmail;
+            }
+        }
+
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
 
         return Ok(new ResponseDTO<UserResponse>
         {
             Success = true,
             Message = "Perfil actualizado.",
-            Code = (int)System.Net.HttpStatusCode.OK,
+            Code = (int)HttpStatusCode.OK,
             Payload = mapToResponse(user)
         });
+    }
+
+    // DELETE /api/user/delete-me
+    [HttpDelete("delete-me")]
+    [Authorize]
+    public async Task<IActionResult> DeleteMe()
+    {
+        User user = await getAuthenticatedUser();
+
+        user.IsDeleted = true;
+        user.ClearRefreshToken();
+
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
+
+        return Ok(new ResponseDTO<object>
+        {
+            Success = true,
+            Message = "Cuenta eliminada.",
+            Code = (int)HttpStatusCode.OK,
+            Payload = null
+        });
+    }
+
+    // GET /api/user?page=1&size=10
+    [HttpGet]
+    [Authorize]
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int page = 1,
+        [FromQuery] int size = 10)
+    {
+        if (page < 1 || size < 1)
+            throw new ValidationException(
+                "La página y el tamaño deben ser mayores que cero.");
+
+        IEnumerable<User> users = await datebase.UserRepository
+            .GetAllAsync(page, size);
+
+        IEnumerable<UserResponse> response = users.Select(mapToResponse);
+
+        return Ok(new ResponseDTO<IEnumerable<UserResponse>>
+        {
+            Success = true,
+            Message = "OK",
+            Code = (int)HttpStatusCode.OK,
+            Payload = response
+        });
+    }
+
+    // GET /api/user/{id}
+    [HttpGet("{id:long}")]
+    [Authorize]
+    public async Task<IActionResult> GetById(long id)
+    {
+        long currentUserId = getAuthenticatedUserId();
+
+        User? user = await datebase.UserRepository.GetByIdAsync(id);
+
+        if (user == null)
+            throw new BusinessNotFoundException("Usuario no encontrado.");
+
+        bool isFollowing = await datebase.FollowRepository
+            .ExistsAsync(currentUserId, id);
+
+        UserResponse response = mapToResponse(user);
+        response.IsFollowing = isFollowing;
+
+        return Ok(new ResponseDTO<UserResponse>
+        {
+            Success = true,
+            Message = "OK",
+            Code = (int)HttpStatusCode.OK,
+            Payload = response
+        });
+    }
+
+    // DELETE /api/user/{id}
+    // Sin roles en la entidad User, solo se permite eliminar la propia cuenta.
+    [HttpDelete("{id:long}")]
+    [Authorize]
+    public async Task<IActionResult> Delete(long id)
+    {
+        long currentUserId = getAuthenticatedUserId();
+
+        if (currentUserId != id)
+            return Forbid();
+
+        User? user = await datebase.UserRepository.GetByIdAsync(id);
+
+        if (user == null)
+            throw new BusinessNotFoundException("Usuario no encontrado.");
+
+        user.IsDeleted = true;
+        user.ClearRefreshToken();
+
+        await datebase.UserRepository.Update(user);
+        await datebase.SaveChangesAsync();
+
+        return Ok(new ResponseDTO<object>
+        {
+            Success = true,
+            Message = "Usuario eliminado.",
+            Code = (int)HttpStatusCode.OK,
+            Payload = null
+        });
+    }
+
+    private async Task validateUser(CreateUserRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new ValidationException("El nombre no puede estar vacío.");
+
+        if (string.IsNullOrWhiteSpace(request.LastName))
+            throw new ValidationException("El apellido no puede estar vacío.");
+
+        if (string.IsNullOrWhiteSpace(request.Email))
+            throw new ValidationException("El email no puede estar vacío.");
+
+        if (string.IsNullOrWhiteSpace(request.Username))
+            throw new ValidationException(
+                "El nombre de usuario no puede estar vacío.");
+
+        if (string.IsNullOrWhiteSpace(request.Password))
+            throw new ValidationException("La contraseña no puede estar vacía.");
+
+        string username = request.Username.Trim();
+        string email = request.Email.Trim().ToLowerInvariant();
+
+        User? existingUsername = await datebase.UserRepository
+            .GetByUserNameAsync(username);
+
+        if (existingUsername != null)
+            throw new BusinessConflictException(
+                "El nombre de usuario ya está en uso.");
+
+        User? existingEmail = await datebase.UserRepository
+            .GetByEmailAsync(email);
+
+        if (existingEmail != null)
+            throw new BusinessConflictException("El email ya está en uso.");
+
+        ValidatePassword(request.Password);
+    }
+
+    private async Task<User> validateCredentials(LoginRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Username))
+            throw new InvalidCredentialsException(
+                "El nombre de usuario es obligatorio.");
+
+        if (string.IsNullOrWhiteSpace(request.Password))
+            throw new InvalidCredentialsException(
+                "La contraseña es obligatoria.");
+
+        User? user = await datebase.UserRepository
+            .GetByUserNameAsync(request.Username.Trim());
+
+        if (user == null || user.IsDeleted ||
+            !user.IsPassword(request.Password))
+        {
+            throw new InvalidCredentialsException(
+                "Nombre de usuario o contraseña incorrectos.");
+        }
+
+        return user;
+    }
+
+    private async Task<User> getAuthenticatedUser()
+    {
+        long userId = getAuthenticatedUserId();
+
+        User? user = await datebase.UserRepository.GetByIdAsync(userId);
+
+        if (user == null || user.IsDeleted)
+            throw new BusinessNotFoundException("Usuario no encontrado.");
+
+        return user;
+    }
+
+    private long getAuthenticatedUserId()
+    {
+        string? userIdClaim =
+            User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (!long.TryParse(userIdClaim, out long userId))
+            throw new UnauthorizedAccessException(
+                "No se pudo identificar al usuario autenticado.");
+
+        return userId;
+    }
+
+    private async Task<Image?> triggerImage(CreateUserRequest request)
+    {
+        if (request.file == null || request.file.Length == 0)
+            return null;
+
+        await using var stream = request.file.OpenReadStream();
+        using var memoryStream = new MemoryStream();
+
+        await stream.CopyToAsync(memoryStream);
+
+        byte[] fileData = memoryStream.ToArray();
+        string fileName = request.file.FileName;
+
+        FileStorageService storage = new FileStorageService(env);
+
+        return await storage.SaveImageAsync(fileData, fileName);
+    }
+
+    private async Task deleteOldImageIfExists(Image? oldImage)
+    {
+        if (oldImage == null)
+            return;
+
+        await datebase.ImageRepository.Delete(oldImage);
+        await datebase.SaveChangesAsync();
+
+        FileStorageService storage = new FileStorageService(env);
+        await storage.DeleteFileAsync(oldImage.StoragePath);
+    }
+
+    private static User createUser(CreateUserRequest request, Image? image)
+    {
+        User user = new User
+        {
+            Name = request.Name.Trim(),
+            LastName = request.LastName.Trim(),
+            Email = request.Email.Trim().ToLowerInvariant(),
+            UserName = request.Username.Trim(),
+            Image = image
+        };
+
+        user.SetPassword(request.Password);
+
+        return user;
+    }
+
+    private static void ValidatePassword(string password)
+    {
+        Regex regex = new Regex(
+            @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$");
+
+        if (!regex.IsMatch(password))
+        {
+            throw new ValidationException(
+                "La contraseña debe tener mínimo 8 caracteres, " +
+                "1 mayúscula, 1 minúscula y 1 número.");
+        }
     }
 
     private static UserResponse mapToResponse(User user)
@@ -523,129 +621,29 @@ public class UserControllers : ControllerBase
             Username = user.UserName,
             Email = user.Email,
             AvatarUrl = user.GetAvatarUrl(),
-            CreatedAt = user.CreatedAt
+            CreatedAt = user.CreatedAt,
+            IsFollowing = false
         };
     }
-    
-    // DELETE /api/user/me  (13)
 
-    [HttpDelete("delete-me")]
-    [Authorize]
-    public async Task<IActionResult> DeleteMe()
+    [HttpGet("search")]
+[Authorize(Roles = "Admin")]
+public async Task<IActionResult> Search(
+    [FromQuery] string query)
+{
+    if (string.IsNullOrWhiteSpace(query))
+        throw new ValidationException(
+            "Ingresá un ID, nombre o username.");
+
+    IEnumerable<User> users =
+        await datebase.UserRepository.SearchAsync(query, 20);
+
+    return Ok(new ResponseDTO<IEnumerable<UserResponse>>
     {
-        long userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-
-        User? user = await this.datebase.UserRepository.GetByIdAsync(userId);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
-
-        user.IsDeleted = true;
-
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
-
-        return Ok(new ResponseDTO<object>
-        {
-            Success = true,
-            Message = "Cuenta eliminada.",
-            Code = (int)System.Net.HttpStatusCode.OK,
-            Payload = null
-        });
-    }
-
-    
-    // GET /api/user  → Listar usuarios (solo admin)  (14)
-    
-    [HttpGet]
-    //[Authorize(Roles = "Admin")]
-    [Authorize]
-    public async Task<IActionResult> GetAll([FromQuery] int page = 1, [FromQuery] int size = 10)
-    {
-        IEnumerable<User> users = await this.datebase.UserRepository.GetAllAsync(page, size);
-
-        
-
-        return Ok(new ResponseDTO<IEnumerable<UserResponse>>
-        {
-            Success = true,
-            Message = "OK",
-            Code = (int)System.Net.HttpStatusCode.OK,
-            Payload = users.Select(mapToResponse)
-        });
-    }
-
-    // ============================================================
-    // GET /api/user/{id}  → Usuario por ID  (15)
-    // ============================================================
-    [HttpGet("{id:long}")]
-    [Authorize]
-    public async Task<IActionResult> GetById(long id)
-    {
-        User? user = await this.datebase.UserRepository.GetByIdAsync(id);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
-
-        return Ok(new ResponseDTO<UserResponse>
-        {
-            Success = true,
-            Message = "OK",
-            Code = (int)System.Net.HttpStatusCode.OK,
-            Payload = mapToResponse(user)
-        });
-    }
-
-    // ============================================================
-    // DELETE /api/user/{id}  → Eliminar usuario (solo admin) (16)
-    // ============================================================
-    [HttpDelete("{id:long}")]
-    //[Authorize(Roles = "Admin")]
-    [Authorize]
-    public async Task<IActionResult> Delete(long id)
-    {
-        User? user = await this.datebase.UserRepository.GetByIdAsync(id);
-
-        if (user == null)
-            throw new BusinessNotFoundException("Usuario no encontrado.");
-
-        user.IsDeleted = true;
-
-        await this.datebase.UserRepository.Update(user);
-        await this.datebase.SaveChangesAsync();
-
-        return Ok(new ResponseDTO<object>
-        {
-            Success = true,
-            Message = "Usuario eliminado.",
-            Code = (int)System.Net.HttpStatusCode.OK,
-            Payload = null
-        });
-    }
-
-
-
-     // --- Autenticación ---
-      //   [HttpPost]                          // Crear
-      //   [HttpPost("login")]                 // Login
-      //   [HttpPost("refresh")]               // Refresh token
-      //   [HttpPost("logout")]                // Logout
-       //  [HttpPost("forgot-password")]       // Olvidé contraseña
-       //  [HttpPost("reset-password")]        // Resetear contraseña
-       //  [HttpGet("check-username/{u}")]     // Disponibilidad username
-
-        // --- Perfil ---
-       //  [HttpGet("me")]                     // Mi perfil
-       //  [HttpPut("update-me")]                     // Actualizar perfil
-       //  [HttpPut("me/avatar")]              // Cambiar avatar
-       //  [HttpPut("change-password")]        // Cambiar contraseña
-       //  [HttpDelete("delete-me")]                  // Eliminar mi cuenta
-
-        // --- Admin ---
-       //  [HttpGet]                           // Listar
-       //  [HttpGet("{id}")]                   // Por ID
-       //  [HttpDelete("{id}")]                // Eliminar
-    
-    }
-    
-   
+        Success = true,
+        Message = "Usuarios encontrados.",
+        Code = 200,
+        Payload = users.Select(mapToResponse)
+    });
+}
+}

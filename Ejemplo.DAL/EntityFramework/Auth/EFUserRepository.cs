@@ -2,6 +2,7 @@ using Ejemplo.DAL.interfaces.Auth;
 using Ejemplo.Domain.Auth;
 using Microsoft.EntityFrameworkCore;
 
+
 namespace Ejemplo.DAL.EntityFramework.Auth;
 
 public class EFUserRepository : IUserRepository
@@ -22,12 +23,11 @@ public class EFUserRepository : IUserRepository
     //read
     public async Task<User?> GetByUserNameAsync(string username)
     {
-         List<User> users = await this.dbContext.Users.Where(user => user.UserName.ToUpper().Equals(username.ToUpper())).ToListAsync();
-       
-       if (users != null && users.Count > 0) return users[0];
-       
-       
-       return null;
+        List<User> users = await this.dbContext.Users.Where(user => user.UserName.ToUpper().Equals(username.ToUpper())).ToListAsync();
+    
+    if (users != null && users.Count > 0) return users[0];
+    
+    return null;
     }
     public Task<User?> GetByIdAsync(long id) 
     {
@@ -38,6 +38,7 @@ public class EFUserRepository : IUserRepository
     {   
         return dbContext.Users.FirstOrDefaultAsync(user => user.Email == email && !user.IsDeleted);
     }
+
 
     public Task<User?> GetByRefreshTokenAsync(string token) 
     {    
@@ -69,4 +70,27 @@ public class EFUserRepository : IUserRepository
         return Task.CompletedTask;
     }
 
+    public async Task<IEnumerable<User>> SearchAsync(
+    string query, int size = 20)
+{
+    query = query.Trim();
+
+    bool isId = long.TryParse(query, out long id);
+
+    return await dbContext.Users
+        .AsNoTracking()
+        .Where(user =>
+            !user.IsDeleted &&
+            (
+                (isId && user.Id == id) ||
+                user.UserName.Contains(query) ||
+                user.Name.Contains(query) ||
+                user.LastName.Contains(query)
+            ))
+        .OrderBy(user => user.UserName)
+        .Take(size)
+        .ToListAsync();
 }
+
+}
+

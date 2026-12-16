@@ -3,7 +3,7 @@ using Ejemplo.DAL.EntityFramework;
 using Ejemplo.Domain.FileSystem;
 using Microsoft.EntityFrameworkCore;
 
-namespace Ejemplo.Dal.EntityFramework.FileSystem;
+namespace Ejemplo.DAL.EntityFramework.FileSystem;
 
 
 public class EFFileRepository : IFileRepository

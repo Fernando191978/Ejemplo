@@ -13,3 +13,6 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# Imágenes subidas por usuarios (no van al repo)
+Ejemplo.API/Storage/Images/
