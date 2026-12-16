@@ -7,4 +7,5 @@ public class UserResponse
     public string? Email { get; set; }
     public string? AvatarUrl { get; set; }
     public DateTime CreatedAt { get; set; }
+    public bool IsFollowing { get; set; }
 }

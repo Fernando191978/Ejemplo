@@ -19,4 +19,8 @@ public interface IUnitOfWork : IDisposable
 
     IFollowRepository FollowRepository { get; }
     IFileRepository Files { get; }
+
+    ICommentRepository CommentRepository { get; }
+
+    IReactionRepository ReactionRepository { get; }
 }

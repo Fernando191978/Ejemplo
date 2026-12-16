@@ -23,6 +23,8 @@ public interface IUserRepository
     Task<IEnumerable<User>> GetAllAsync(int page, int size);
     
     Task<int> CountAsync();
+
+    Task<IEnumerable<User>> SearchAsync(string query, int size = 20);
     
     
 }

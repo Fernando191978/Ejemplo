@@ -1,2 +1,18 @@
-bin/
-obj/
+# Build artifacts
+**/bin/
+**/obj/
+
+# IDE
+.vs/
+*.user
+*.suo
+
+# VS Code (opcional)
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Imágenes subidas por usuarios (no van al repo)
+Ejemplo.API/Storage/Images/

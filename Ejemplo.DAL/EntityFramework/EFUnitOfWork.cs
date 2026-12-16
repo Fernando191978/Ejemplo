@@ -15,67 +15,93 @@ public class EFUnitOfWork(EjemploDbContext context) : IUnitOfWork
     private readonly EjemploDbContext _context = context;
 
     private IUserRepository? userRepository;
-    public IUserRepository UserRepository {
+    public IUserRepository UserRepository
+    {
         get
         {
-            if (this.userRepository is null)
-            {
+            if (userRepository is null)
                 userRepository = new EFUserRepository(_context);
-            }
+
             return userRepository;
         }
     }
-    
+
     private IFileRepository? fileRepository;
-    public IFileRepository FileRepository  {
+    public IFileRepository FileRepository
+    {
         get
         {
-            if (this.fileRepository is null)
-            {
-                fileRepository = new Dal.EntityFramework.FileSystem.EFFileRepository(_context);
-            }
+            if (fileRepository is null)
+                fileRepository = new EFFileRepository(_context);
+
             return fileRepository;
         }
     }
-    
+
     private IImageRepository? imageRepository;
-    public IImageRepository ImageRepository  {
+    public IImageRepository ImageRepository
+    {
         get
         {
-            if (this.imageRepository is null)
-            {
+            if (imageRepository is null)
                 imageRepository = new EFImageRepository(_context);
-            }
+
             return imageRepository;
         }
     }
+
     private IPostRepository? postRepository;
-    public IPostRepository PostRepository  {
+    public IPostRepository PostRepository
+    {
         get
         {
-            if (this.postRepository is null)
-            {
+            if (postRepository is null)
                 postRepository = new EFPostRepository(_context);
-            }
+
             return postRepository;
         }
     }
-    
-    private IFollowRepository? followRepository;
-    public IFollowRepository FollowRepository  {
+
+    private IReactionRepository? reactionRepository;
+    public IReactionRepository ReactionRepository
+    {
         get
         {
-            if (this.followRepository is null)
-            {
+            if (reactionRepository is null)
+                reactionRepository = new EFReactionRepository(_context);
+
+            return reactionRepository;
+        }
+    }
+
+    private ICommentRepository? commentRepository;
+    public ICommentRepository CommentRepository
+    {
+        get
+        {
+            if (commentRepository is null)
+                commentRepository = new EFCommentRepository(_context);
+
+            return commentRepository;
+        }
+    }
+
+    private IFollowRepository? followRepository;
+    public IFollowRepository FollowRepository
+    {
+        get
+        {
+            if (followRepository is null)
                 followRepository = new EFFollowRepository(_context);
-            }
+
             return followRepository;
         }
     }
 
-    public IFileRepository Files => throw new NotImplementedException();
+    public IFileRepository Files => FileRepository;
 
-    public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    public Task<int> SaveChangesAsync(
+        CancellationToken cancellationToken = default)
     {
         return _context.SaveChangesAsync(cancellationToken);
     }
