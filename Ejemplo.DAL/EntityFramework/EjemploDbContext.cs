@@ -1,6 +1,7 @@
 using Ejemplo.Domain.Auth;
 using Ejemplo.Domain.FileSystem;
 using Ejemplo.Domain.Post;
+using Ejemplo.Domain.Security;
 using Ejemplo.Domain.Social;
 using Microsoft.EntityFrameworkCore;
 using ReactionEntity = Ejemplo.Domain.Post.Reaction;
@@ -30,6 +31,8 @@ public class EjemploDbContext(
 
     public DbSet<ReactionTypeEntity> ReactionTypes =>
         Set<ReactionTypeEntity>();
+
+    public DbSet<Ban> Bans => Set<Ban>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -83,5 +86,21 @@ public class EjemploDbContext(
             new ReactionTypeEntity { Id = 1, Name = "Like" },
             new ReactionTypeEntity { Id = 2, Name = "Dislike" }
         );
+
+        modelBuilder.Entity<Ban>(entity =>
+        {
+            entity.HasKey(ban => ban.Id);
+
+            entity.Property(ban => ban.Reason)
+                .IsRequired()
+                .HasMaxLength(500);
+
+            entity.HasOne(ban => ban.User)
+                .WithMany()
+                .HasForeignKey(ban => ban.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(ban => ban.UserId);
+        });
     }
 }

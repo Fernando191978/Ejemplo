@@ -244,7 +244,22 @@ public class UserControllers : ControllerBase
                 "Nombre de usuario o contraseña incorrectos.");
         }
 
+        await ValidateBan(user.Id);
+
         return user;
+    }
+
+    private async Task ValidateBan(long userId)
+    {
+        var ban = await datebase.BanRepository
+            .GetActiveByUserIdAsync(userId);
+
+        if (ban != null)
+        {
+            throw new InvalidCredentialsException(
+                $"Tu cuenta está baneada hasta el {ban.UnbanDate:dd/MM/yyyy}. " +
+                $"Motivo: {ban.Reason}");
+        }
     }
 
     [HttpPost("refresh-token")]
@@ -265,6 +280,8 @@ public class UserControllers : ControllerBase
             throw new InvalidCredentialsException(
                 "Refresh token inválido o expirado.");
         }
+
+        await ValidateBan(user.Id);
 
         string token = generator.GenerateToken(user.Id);
         string refreshToken = user.GenerateRefreshToken();
@@ -498,7 +515,7 @@ public class UserControllers : ControllerBase
     }
 
     [HttpGet]
-    [Authorize]
+    [Authorize(Policy = "Admin")]
     public async Task<IActionResult> GetAll(
         [FromQuery] int page = 1,
         [FromQuery] int size = 5)
@@ -527,7 +544,7 @@ public class UserControllers : ControllerBase
     }
 
     [HttpGet("search")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Policy = "Admin")]
     public async Task<IActionResult> Search([FromQuery] string query)
     {
         if (string.IsNullOrWhiteSpace(query))
@@ -566,12 +583,12 @@ public class UserControllers : ControllerBase
     }
 
     [HttpDelete("{id:long}")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Policy = "Admin")]
     public async Task<IActionResult> Delete(long id)
     {
         User? user = await datebase.UserRepository.GetByIdAsync(id);
 
-        if (user == null)
+        if (user == null || user.IsDeleted)
             throw new BusinessNotFoundException(
                 "Usuario no encontrado.");
 

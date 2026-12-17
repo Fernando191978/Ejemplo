@@ -230,6 +230,38 @@ namespace Ejemplo.DAL.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ejemplo.Domain.Security.Ban", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("BanDate")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("UnbanDate")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("Bans");
+                });
+
             modelBuilder.Entity("Ejemplo.Domain.Social.Follow", b =>
                 {
                     b.Property<long>("Id")
@@ -330,6 +362,17 @@ namespace Ejemplo.DAL.Migrations
                     b.Navigation("Post");
 
                     b.Navigation("ReactionType");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Ejemplo.Domain.Security.Ban", b =>
+                {
+                    b.HasOne("Ejemplo.Domain.Auth.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.Navigation("User");
                 });

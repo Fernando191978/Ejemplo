@@ -1,13 +1,15 @@
 using Ejemplo.DAL.interfaces.Auth;
 using Ejemplo.DAL.interfaces.FileSystem;
 using Ejemplo.DAL.interfaces.Post;
+using Ejemplo.DAL.interfaces.Security;
 using Ejemplo.DAL.interfaces.Social;
-namespace Ejemplo.DAL.interfaces;
 
+namespace Ejemplo.DAL.interfaces;
 
 public interface IUnitOfWork : IDisposable
 {
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+    Task<int> SaveChangesAsync(
+        CancellationToken cancellationToken = default);
 
     IUserRepository UserRepository { get; }
 
@@ -17,10 +19,13 @@ public interface IUnitOfWork : IDisposable
 
     IPostRepository PostRepository { get; }
 
-    IFollowRepository FollowRepository { get; }
-    IFileRepository Files { get; }
-
     ICommentRepository CommentRepository { get; }
 
     IReactionRepository ReactionRepository { get; }
+
+    IFollowRepository FollowRepository { get; }
+
+    IBanRepository BanRepository { get; }
+
+    IFileRepository Files { get; }
 }

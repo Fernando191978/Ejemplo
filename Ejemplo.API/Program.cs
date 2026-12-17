@@ -1,20 +1,22 @@
 using System.Text;
+using System.Security.Claims;
 using Ejemplo.API.Middleware;
 using Ejemplo.API.Utils;
+using Ejemplo.DAL.interfaces;
 using Ejemplo.DAL.EntityFramework;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Microsoft.Extensions.FileProviders;
-using System.IO;
 
 var builder = WebApplication.CreateBuilder(args);
 
 var configuration = builder.Configuration;
 
 var connectionString = configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("Connection string 'DefaultConnection' was not found.");
+    ?? throw new InvalidOperationException(
+        "Connection string 'DefaultConnection' was not found.");
 
 var jwtKey = configuration["Jwt:Key"]
     ?? throw new InvalidOperationException("JWT key was not found.");
@@ -25,7 +27,9 @@ var jwtIssuer = configuration["Jwt:Issuer"]
 var jwtAudience = configuration["Jwt:Audience"]
     ?? throw new InvalidOperationException("JWT audience was not found.");
 
-var jwtExpirationMinutes = configuration.GetValue<int>("Jwt:ExpirationMinutes");
+var adminIds = configuration
+    .GetSection("Moderation:AdminUserIds")
+    .Get<long[]>() ?? Array.Empty<long>();
 
 builder.Services.AddControllers();
 
@@ -33,9 +37,9 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowReactApp", policy =>
     {
-        policy.WithOrigins("http://localhost:3000") // El puerto de React
-              .AllowAnyHeader()
-              .AllowAnyMethod();
+        policy.WithOrigins("http://localhost:3000")
+            .AllowAnyHeader()
+            .AllowAnyMethod();
     });
 });
 
@@ -45,7 +49,7 @@ builder.Services.AddDbContext<EjemploDbContext>(options =>
         .UseLazyLoadingProxies()
         .UseMySql(
             connectionString,
-            ServerVersion.AutoDetect(connectionString));  
+            ServerVersion.AutoDetect(connectionString));
 });
 
 builder.Services.AddEndpointsApiExplorer();
@@ -76,17 +80,16 @@ builder.Services.AddSwaggerGen(options =>
             Array.Empty<string>()
         }
     });
-    // Configurar la representación de IFormFile como un archivo binario en Swagger
+
     options.MapType<IFormFile>(() => new OpenApiSchema
     {
-    Type = "string",
-    Format = "binary"
+        Type = "string",
+        Format = "binary"
     });
 });
 
-
-
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+builder.Services.AddAuthentication(
+    JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
         options.TokenValidationParameters = new TokenValidationParameters
@@ -104,19 +107,60 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateLifetime = true,
             ClockSkew = TimeSpan.Zero
         };
+
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                string? id = context.Principal?
+                    .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+                if (!long.TryParse(id, out long userId))
+                {
+                    context.Fail("Token inválido.");
+                    return;
+                }
+
+                var unitOfWork = context.HttpContext.RequestServices
+                    .GetRequiredService<IUnitOfWork>();
+
+                var user = await unitOfWork.UserRepository
+                    .GetByIdAsync(userId);
+
+                if (user == null || user.IsDeleted)
+                {
+                    context.Fail("Usuario no disponible.");
+                    return;
+                }
+
+                var ban = await unitOfWork.BanRepository
+                    .GetActiveByUserIdAsync(userId);
+
+                if (ban != null)
+                {
+                    context.Fail("Usuario baneado.");
+                }
+            }
+        };
     });
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("Admin", policy =>
+    {
+        policy.RequireAuthenticatedUser();
 
-//inyeccion de dependencias
+        policy.RequireAssertion(context =>
+            long.TryParse(
+                context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value,
+                out long userId)
+            && adminIds.Contains(userId));
+    });
+});
 
-builder.Services.AddScoped<Ejemplo.DAL.interfaces.IUnitOfWork,
-    Ejemplo.DAL.EntityFramework.EFUnitOfWork>();
-
+builder.Services.AddScoped<IUnitOfWork, EFUnitOfWork>();
 builder.Services.AddScoped<JwtTokenGenerator>();
 builder.Services.AddScoped<EmailSender>();
-
-//
 
 var app = builder.Build();
 
@@ -128,21 +172,20 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-// Le decimos a .NET que permita el acceso público a la carpeta Storage/Images
+string imagesPath = Path.Combine(
+    app.Environment.ContentRootPath, "Storage", "Images");
+
+Directory.CreateDirectory(imagesPath);
+
 app.UseStaticFiles(new StaticFileOptions
 {
-    // Busca la carpeta "Storage/Images" en la raíz de tu proyecto
-    FileProvider = new PhysicalFileProvider(
-        Path.Combine(builder.Environment.ContentRootPath, "Storage", "Images")),
-    
-    // Esta es la URL con la que React va a pedir las fotos.
-    // Como React pide "image/images/...", le decimos que mapee esa ruta.
-    RequestPath = "/image/images" 
+    FileProvider = new PhysicalFileProvider(imagesPath),
+    RequestPath = "/image/images"
 });
 
 app.UseHttpsRedirection();
 
-app.UseCors("AllowReactApp"); 
+app.UseCors("AllowReactApp");
 
 app.UseAuthentication();
 app.UseAuthorization();
